@@ -1,9 +1,13 @@
+
+import time
 import json
+import os
 from pathlib import Path
-from collections import Counter
 
 import chromadb
-from sentence_transformers import SentenceTransformer
+from dotenv import load_dotenv
+from google import genai
+from google.genai import types
 
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
@@ -11,9 +15,12 @@ ROOT_DIR = Path(__file__).resolve().parents[3]
 CHUNKS_FILE = ROOT_DIR / "backend" / "processed" / "chunks.jsonl"
 VECTOR_DB_DIR = ROOT_DIR / "backend" / "vector_store"
 
-MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+MODEL_NAME = "gemini-embedding-001"
 COLLECTION_NAME = "finbase_knowledge"
-BATCH_SIZE = 64
+
+BATCH_SIZE = 16
+EMBEDDING_DIMENSION = 768
+DELAY_SECONDS = 11
 
 
 def load_chunks():
@@ -25,10 +32,6 @@ def load_chunks():
                 continue
 
             item = json.loads(line)
-
-            # IMPORTANT: The actual field is chunk_id, not id.
-            chunk_id = item["chunk_id"]
-            text = item["text"]
             metadata = item.get("metadata", {})
 
             clean_metadata = {
@@ -39,8 +42,8 @@ def load_chunks():
             }
 
             chunks.append({
-                "id": str(chunk_id),
-                "text": text,
+                "id": str(item["chunk_id"]),
+                "text": item["text"],
                 "metadata": clean_metadata
             })
 
@@ -48,67 +51,77 @@ def load_chunks():
 
 
 def build_vector_store():
-    print("Loading chunks...")
+    load_dotenv(ROOT_DIR / ".env", override=True)
+
+    api_key = os.getenv("GEMINI_API_KEY")
+
+    if not api_key:
+        raise ValueError("GEMINI_API_KEY is missing.")
+
     chunks = load_chunks()
 
     if not chunks:
         raise ValueError("No chunks found.")
 
+    ids = [item["id"] for item in chunks]
+
+    if len(ids) != len(set(ids)):
+        raise ValueError("Duplicate chunk IDs found.")
+
     print(f"Loaded {len(chunks)} chunks.")
 
-    # Validate IDs before modifying the database.
-    ids = [item["id"] for item in chunks]
-    duplicates = [
-        key for key, count in Counter(ids).items()
-        if count > 1
-    ]
+    client = genai.Client(api_key=api_key)
 
-    if duplicates:
-        raise ValueError(f"Duplicate chunk IDs found: {duplicates[:5]}")
+    chroma_client = chromadb.PersistentClient(
+        path=str(VECTOR_DB_DIR)
+    )
 
-    print("Chunk IDs validated: all unique.")
-
-    print(f"Loading embedding model: {MODEL_NAME}")
-    model = SentenceTransformer(MODEL_NAME)
-
-    print("Connecting to ChromaDB...")
-    client = chromadb.PersistentClient(path=str(VECTOR_DB_DIR))
-
-    # Rebuild collection.
     try:
-        client.delete_collection(COLLECTION_NAME)
+        chroma_client.delete_collection(COLLECTION_NAME)
     except Exception:
         pass
 
-    collection = client.create_collection(
+    collection = chroma_client.create_collection(
         name=COLLECTION_NAME,
         metadata={"hnsw:space": "cosine"}
     )
 
-    print("Generating embeddings and storing chunks...")
+    total_batches = (len(chunks) + BATCH_SIZE - 1) // BATCH_SIZE
 
-    for start in range(0, len(chunks), BATCH_SIZE):
+    for batch_number, start in enumerate(
+        range(0, len(chunks), BATCH_SIZE), start=1
+    ):
         batch = chunks[start:start + BATCH_SIZE]
 
-        texts = [item["text"] for item in batch]
+        response = client.models.embed_content(
+            model=MODEL_NAME,
+            contents=[item["text"] for item in batch],
+            config=types.EmbedContentConfig(
+                task_type="RETRIEVAL_DOCUMENT",
+                output_dimensionality=EMBEDDING_DIMENSION
+            )
+        )
 
-        embeddings = model.encode(
-            texts,
-            normalize_embeddings=True,
-            show_progress_bar=False
-        ).tolist()
+        embeddings = [
+            item.values for item in response.embeddings
+        ]
 
         collection.add(
             ids=[item["id"] for item in batch],
-            documents=texts,
+            documents=[item["text"] for item in batch],
             metadatas=[item["metadata"] for item in batch],
             embeddings=embeddings
         )
 
+        stored = min(start + BATCH_SIZE, len(chunks))
+
         print(
-            f"Stored {min(start + BATCH_SIZE, len(chunks))}"
-            f"/{len(chunks)} chunks"
+            f"Stored {stored}/{len(chunks)} chunks "
+            f"(Batch {batch_number}/{total_batches})"
         )
+
+        if stored < len(chunks):
+            time.sleep(DELAY_SECONDS)
 
     print("\n========== VECTOR DATABASE REPORT ==========")
     print("Collection:", COLLECTION_NAME)

@@ -1,69 +1,116 @@
 
+import json
+import math
+import re
 from pathlib import Path
-
-import chromadb
-from sentence_transformers import SentenceTransformer
+from collections import Counter, defaultdict
 
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
-VECTOR_DB_DIR = ROOT_DIR / "backend" / "vector_store"
-
-MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
-COLLECTION_NAME = "finbase_knowledge"
+CHUNKS_FILE = ROOT_DIR / "backend" / "processed" / "chunks.jsonl"
 
 TOP_K = 5
 
 
 class FinBaseRetriever:
     def __init__(self):
-        print("Loading retrieval model...")
+        print("Loading BM25 retrieval index...")
 
-        self.model = SentenceTransformer(MODEL_NAME)
+        self.documents = []
 
-        self.client = chromadb.PersistentClient(
-            path=str(VECTOR_DB_DIR)
+        with open(CHUNKS_FILE, "r", encoding="utf-8") as file:
+            for line in file:
+                if line.strip():
+                    self.documents.append(json.loads(line))
+
+        self.tokenized_documents = [
+            self._tokenize(item["text"])
+            for item in self.documents
+        ]
+
+        self.document_lengths = [
+            len(tokens) for tokens in self.tokenized_documents
+        ]
+
+        self.average_length = (
+            sum(self.document_lengths) / len(self.document_lengths)
+            if self.document_lengths else 0
         )
 
-        self.collection = self.client.get_collection(
-            name=COLLECTION_NAME
-        )
+        self.document_frequency = defaultdict(int)
+        self.term_frequencies = []
 
-        print(
-            "Retriever ready. Stored chunks:",
-            self.collection.count()
-        )
+        for tokens in self.tokenized_documents:
+            frequencies = Counter(tokens)
+            self.term_frequencies.append(frequencies)
+
+            for term in frequencies:
+                self.document_frequency[term] += 1
+
+        print("BM25 retriever ready. Stored chunks:", len(self.documents))
+
+    @staticmethod
+    def _tokenize(text):
+        return re.findall(r"[a-z0-9]+", text.lower())
 
     def search(self, question: str, top_k: int = TOP_K):
-        if not question or not question.strip():
+        query_terms = self._tokenize(question)
+
+        if not query_terms or not self.documents:
             return []
 
-        question_embedding = self.model.encode(
-            [question],
-            normalize_embeddings=True
-        ).tolist()
+        k1 = 1.5
+        b = 0.75
+        total_documents = len(self.documents)
 
-        results = self.collection.query(
-            query_embeddings=question_embedding,
-            n_results=min(top_k, self.collection.count()),
-            include=["documents", "metadatas", "distances"]
-        )
+        scores = []
 
-        retrieved_chunks = []
+        for index, frequencies in enumerate(self.term_frequencies):
+            document_length = self.document_lengths[index]
+            score = 0.0
 
-        for i in range(len(results["documents"][0])):
-            metadata = results["metadatas"][0][i]
+            for term in query_terms:
+                frequency = frequencies.get(term, 0)
 
-            retrieved_chunks.append({
-                "text": results["documents"][0][i],
+                if frequency == 0:
+                    continue
+
+                df = self.document_frequency[term]
+
+                idf = math.log(
+                    1 + (
+                        total_documents - df + 0.5
+                    ) / (df + 0.5)
+                )
+
+                denominator = frequency + k1 * (
+                    1 - b + b * document_length / self.average_length
+                )
+
+                score += idf * (
+                    frequency * (k1 + 1) / denominator
+                )
+
+            if score > 0:
+                scores.append((score, index))
+
+        scores.sort(reverse=True)
+
+        results = []
+
+        for score, index in scores[:top_k]:
+            item = self.documents[index]
+            metadata = item.get("metadata", {})
+
+            results.append({
+                "text": item["text"],
                 "source": metadata.get("source", "Unknown"),
                 "page": metadata.get("page", "Unknown"),
                 "category": metadata.get("category", "Unknown"),
-                "distance": round(
-                    results["distances"][0][i], 4
-                )
+                "distance": round(1 / (1 + score), 4)
             })
 
-        return retrieved_chunks
+        return results
 
 
 if __name__ == "__main__":
@@ -74,14 +121,10 @@ if __name__ == "__main__":
     print("\nQUESTION:", question)
     print("\n========== RETRIEVED RESULTS ==========")
 
-    results = retriever.search(question)
-
-    for index, result in enumerate(results, start=1):
+    for index, result in enumerate(retriever.search(question), start=1):
         print(f"\nResult {index}")
         print("Source:", result["source"])
         print("Page:", result["page"])
-        print("Category:", result["category"])
-        print("Distance:", result["distance"])
-        print("Text:", result["text"][:500])
+        print("Text:", result["text"][:400])
 
     print("\n======================================")
