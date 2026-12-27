@@ -1,0 +1,15 @@
+{
+    "total_pages": 152,
+    "total_characters": 546202,
+    "empty_pages": 0,
+    "replacement_characters": 0,
+    "pages_by_category": {
+        "fixed_deposits_wealth": 25,
+        "payments_upi": 25,
+        "credit_cards": 26,
+        "savings_banking": 25,
+        "personal_loans": 26,
+        "kyc_security": 25
+    },
+    "output_file": "C:\\Users\\mrtre\\Desktop\\New folder\\FINBASE-AI-ASSISTANT\\backend\\processed\\cleaned_pages.jsonl"
+}

@@ -1,0 +1,10 @@
+{
+    "total_chunks": 1127,
+    "chunk_size_setting": 700,
+    "chunk_overlap_setting": 100,
+    "minimum_chunk_length": 46,
+    "maximum_chunk_length": 699,
+    "average_chunk_length": 487.95,
+    "unique_chunk_ids": 1127,
+    "output_file": "C:\\Users\\mrtre\\Desktop\\New folder\\FINBASE-AI-ASSISTANT\\backend\\processed\\chunks.jsonl"
+}
