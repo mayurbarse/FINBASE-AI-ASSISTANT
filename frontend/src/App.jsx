@@ -23,8 +23,8 @@ function App() {
     setLoading(true);
 
     try {
-      const API_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
-
+     const API_URL = "https://finbase-ai-backend-7gwf.onrender.com";
+     
 const response = await fetch(`${API_URL}/api/chat`, {
         method: "POST",
         headers: {
